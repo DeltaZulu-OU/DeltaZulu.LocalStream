@@ -1,0 +1,41 @@
+name: Dependency qualification
+on:
+  push:
+    branches: [build/track-portable-restore-graph]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Qualify committed dependency graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(dotnet --version)" = 10.0.404
+          dotnet restore DeltaZulu.LocalStream.slnx --locked-mode
+          dotnet package list --outdated --include-transitive --no-restore
+          dotnet package list --vulnerable --include-transitive --no-restore
+          dotnet build DeltaZulu.LocalStream.slnx -c Release --no-restore
+          dotnet test DeltaZulu.LocalStream.slnx -c Release --no-build --no-restore
+          dotnet pack DeltaZulu.LocalStream.slnx -c Release --no-build --no-restore -o artifacts
+          git diff --exit-code -- '**/packages.lock.json'
+          test -z "$(git ls-files --others --exclude-standard '*packages.lock.json')"
+          sha256sum artifacts/*.nupkg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dependency-candidate-${{ matrix.os }}
+          path: |
+            **/packages.lock.json
+            artifacts/*.nupkg
+          if-no-files-found: error
