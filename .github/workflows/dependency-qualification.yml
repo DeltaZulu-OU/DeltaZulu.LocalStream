@@ -39,3 +39,79 @@ jobs:
             **/packages.lock.json
             artifacts/*.nupkg
           if-no-files-found: error
+
+  packed-consumer:
+    needs: qualify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v7
+        with:
+          name: dependency-candidate-ubuntu-latest
+          path: candidate
+      - name: Verify packaged query-state recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find "$PWD/candidate" -name 'DeltaZulu.LocalStream.Query.LiteDB.1.1.0.nupkg' -print -quit)"
+          test -f "$package"
+          packages="$(dirname "$package")"
+          sha256sum "$packages"/*.nupkg
+          cd "$(mktemp -d)"
+          cat > NuGet.config <<EOF
+          <configuration><packageSources><clear/><add key="candidate" value="$packages"/><add key="nuget.org" value="https://api.nuget.org/v3/index.json"/></packageSources><packageSourceMapping><packageSource key="candidate"><package pattern="DeltaZulu.*"/></packageSource><packageSource key="nuget.org"><package pattern="*"/></packageSource></packageSourceMapping></configuration>
+          EOF
+          cat > Consumer.csproj <<'EOF'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+            <ItemGroup><PackageReference Include="DeltaZulu.LocalStream.Query.LiteDB" Version="[1.1.0]" /></ItemGroup>
+          </Project>
+          EOF
+          cat > Program.cs <<'EOF'
+          using System.Text;
+          using System.Reflection;
+          using DeltaZulu.LocalStream.Query.LiteDB;
+          using DeltaZulu.LocalStream.Query.Operators;
+          using DeltaZulu.LocalStream.Query.State;
+          using DeltaZulu.LocalStream.Query.Time;
+          using DeltaZulu.LocalStream.Query.Results;
+          foreach (var name in new[] { "DeltaZulu.LocalStream", "DeltaZulu.LocalStream.Query", "DeltaZulu.LocalStream.Query.LiteDB" })
+          {
+              var assembly = Assembly.Load(name);
+              if (assembly.GetName().Version!.ToString(3) != "1.1.0") throw new Exception("Unexpected package assembly version");
+              Console.WriteLine(assembly.FullName);
+          }
+          var domain = new StateDomainId("failed-auth", 1, "p0");
+          var dbPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".db");
+          using (var store = new LiteDbStateStore(dbPath))
+          await using (var transaction = await store.BeginTransactionAsync(domain, new SourceRange("events", 0, 0, 0)))
+          {
+              var result = await MakeOperator().ProcessAsync(transaction, Input("alice"), null);
+              if (result.Change?.Version != 1) throw new Exception("Initial version mismatch");
+              await transaction.CommitAsync(0);
+          }
+          using (var reopened = new LiteDbStateStore(dbPath))
+          {
+              await using (var next = await reopened.BeginTransactionAsync(domain, new SourceRange("events", 0, 1, 1)))
+              {
+                  var result = await MakeOperator().ProcessAsync(next, Input("bob"), null);
+                  if (result.Change?.Version != 2 || AggregateResultValueCodec.Deserialize(result.Change.Value!.Value.Span) != (2L, 2)) throw new Exception("Recovered aggregate mismatch");
+                  await next.CommitAsync(1);
+              }
+              var intents = new List<OutputIntent>();
+              await foreach (var intent in reopened.ReadPendingOutputIntentsAsync(domain)) intents.Add(intent);
+              if (intents.Count != 2 || !intents.All(intent => QueryChangeCodec.Deserialize(intent.Payload.Span).ChangeId == intent.ResultChangeId)) throw new Exception("Recovered output intent mismatch");
+          }
+          File.Delete(dbPath);
+          Console.WriteLine("Packed LocalStream query-state recovery passed.");
+          static TumblingWindowAggregateOperator MakeOperator() => new("window-aggregate", "detections", "query-results", new TumblingWindowAssigner(TimeSpan.FromMinutes(5)), new LateEventPolicy(TimeSpan.FromMinutes(1), LateEventAction.SideOutput), new ExactDistinctPolicy(100, 4096));
+          static TumblingAggregateInput Input(string user) => new(0, "192.0.2.1", DateTimeOffset.UnixEpoch, Encoding.UTF8.GetBytes(user));
+          EOF
+          dotnet restore --configfile NuGet.config --packages "$PWD/packages"
+          dotnet list package --include-transitive --no-restore
+          dotnet run -c Release --no-restore
