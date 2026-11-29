@@ -37,6 +37,19 @@ public sealed class ExactDistinctAccumulator
 
     public ExactDistinctAddOutcome Add(ReadOnlySpan<byte> canonicalValue)
     {
+        // An operand exceeding the entire byte budget cannot be a duplicate.
+        if (canonicalValue.Length > _policy.MaxStateBytes - ExactDistinctPolicy.MinimumStateBytes - sizeof(int))
+        {
+            if (_values.Count == _policy.MaxCardinality)
+            {
+                throw new ExactDistinctBudgetExceededException(
+                    ExactDistinctBudgetKind.Cardinality, _policy.MaxCardinality);
+            }
+
+            throw new ExactDistinctBudgetExceededException(
+                ExactDistinctBudgetKind.StateBytes, _policy.MaxStateBytes);
+        }
+
         var value = canonicalValue.ToArray();
         if (_values.Contains(value))
         {
@@ -50,8 +63,7 @@ public sealed class ExactDistinctAccumulator
                 _policy.MaxCardinality);
         }
 
-        var nextBytes = checked(_serializedBytes + sizeof(int) + value.Length);
-        if (nextBytes > _policy.MaxStateBytes)
+        if (value.Length > _policy.MaxStateBytes - _serializedBytes - sizeof(int))
         {
             throw new ExactDistinctBudgetExceededException(
                 ExactDistinctBudgetKind.StateBytes,
@@ -59,7 +71,7 @@ public sealed class ExactDistinctAccumulator
         }
 
         _values.Add(value);
-        _serializedBytes = nextBytes;
+        _serializedBytes += sizeof(int) + value.Length;
         return ExactDistinctAddOutcome.Added;
     }
 

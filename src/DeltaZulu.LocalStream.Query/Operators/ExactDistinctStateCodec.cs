@@ -55,6 +55,11 @@ public static class ExactDistinctStateCodec
             throw new ExactDistinctBudgetExceededException(ExactDistinctBudgetKind.Cardinality, policy.MaxCardinality);
         }
 
+        if (count > (payload.Length - HeaderBytes) / sizeof(int))
+        {
+            throw new InvalidDataException("Exact distinct state is truncated.");
+        }
+
         var values = new List<byte[]>(count);
         var position = HeaderBytes;
         byte[]? previous = null;

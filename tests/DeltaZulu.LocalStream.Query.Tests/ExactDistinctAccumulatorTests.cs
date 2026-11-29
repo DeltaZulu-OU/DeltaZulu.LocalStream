@@ -56,6 +56,7 @@ public sealed class ExactDistinctAccumulatorTests
     {
         var accumulator = new ExactDistinctAccumulator(new ExactDistinctPolicy(10, 20));
         accumulator.Add(new byte[4]); // 12-byte header + 4-byte length + 4-byte value.
+        Assert.AreEqual(ExactDistinctAddOutcome.Duplicate, accumulator.Add(new byte[4]));
 
         var exception = Assert.ThrowsExactly<ExactDistinctBudgetExceededException>(
             () => accumulator.Add(new byte[] { 1 }));
@@ -124,6 +125,42 @@ public sealed class ExactDistinctAccumulatorTests
         var restored = ExactDistinctAccumulator.Restore(payload!.Value.Span, Policy());
         Assert.AreEqual(1, restored.Count);
         Assert.AreEqual(ExactDistinctAddOutcome.Duplicate, restored.Add(Bytes("alice")));
+    }
+
+    [TestMethod]
+    public void Add_RejectsImpossibleOperandBeforeCopying()
+    {
+        var accumulator = new ExactDistinctAccumulator(new ExactDistinctPolicy(100, 4096));
+        var operand = new byte[1024 * 1024];
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var error = Assert.ThrowsExactly<ExactDistinctBudgetExceededException>(() => accumulator.Add(operand));
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.AreEqual(ExactDistinctBudgetKind.StateBytes, error.Budget);
+        Assert.AreEqual(0, accumulator.Count);
+        Assert.IsTrue(allocated < 128 * 1024, $"Rejection allocated {allocated} bytes.");
+    }
+
+    [TestMethod]
+    public void Add_ImpossibleOperandPreservesCardinalityPrecedence()
+    {
+        var accumulator = new ExactDistinctAccumulator(new ExactDistinctPolicy(1, 20));
+        accumulator.Add(new byte[4]);
+        var error = Assert.ThrowsExactly<ExactDistinctBudgetExceededException>(() => accumulator.Add(new byte[1024]));
+        Assert.AreEqual(ExactDistinctBudgetKind.Cardinality, error.Budget);
+        Assert.AreEqual(1, accumulator.Count);
+        Assert.AreEqual(20, accumulator.SerializedBytes);
+    }
+
+    [TestMethod]
+    public void Restore_RejectsImpossibleCountBeforeAllocatingList()
+    {
+        var payload = Create().CaptureState();
+        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(8), 100_000);
+        var policy = new ExactDistinctPolicy(100_000, 4096);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.ThrowsExactly<InvalidDataException>(() => ExactDistinctAccumulator.Restore(payload, policy));
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.IsTrue(allocated < 128 * 1024, $"Rejection allocated {allocated} bytes.");
     }
 
     private static ExactDistinctAccumulator Create() => new(Policy());
