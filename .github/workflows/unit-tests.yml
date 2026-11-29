@@ -15,7 +15,7 @@ on:
       - '.gitmodules'         # Submodule pointer changes affect the build
       - 'external/**'
   push:
-    branches: [ main, master, test/query-output-recovery ]
+    branches: [ main, master ]
     paths:
       - '.github/*.yml'
       - '.github/workflows/*.yml'
