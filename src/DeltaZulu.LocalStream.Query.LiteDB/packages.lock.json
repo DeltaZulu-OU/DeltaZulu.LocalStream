@@ -22,7 +22,7 @@
       "deltazulu.localstream.query": {
         "type": "Project",
         "dependencies": {
-          "DeltaZulu.LocalStream": "[0.1.0, )"
+          "DeltaZulu.LocalStream": "[1.1.0, )"
         }
       },
       "Microsoft.Extensions.Logging.Abstractions": {
