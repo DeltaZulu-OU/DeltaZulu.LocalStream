@@ -1,4 +1,4 @@
-name: Runtime dependency lock capture
+name: Runtime dependency qualification
 on:
   push:
     branches: [build/qualify-runtime-dependencies]
@@ -6,8 +6,14 @@ permissions:
   contents: read
   packages: read
 jobs:
-  capture:
-    runs-on: ubuntu-latest
+  qualify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    env:
+      NuGetPackageSourceCredentials_deltazulu-github: Username=${{ github.actor }};Password=${{ secrets.GITHUB_TOKEN }};ValidAuthenticationTypes=Basic
     steps:
       - uses: actions/checkout@v7
         with:
@@ -16,16 +22,16 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-      - name: Regenerate locks for selected runtime dependency candidates
+      - name: Locked restore
+        run: dotnet restore DeltaZulu.LocalStream.slnx --locked-mode
+      - name: Verify tracked locks
         shell: bash
-        env:
-          NuGetPackageSourceCredentials_deltazulu-github: Username=${{ github.actor }};Password=${{ secrets.GITHUB_TOKEN }};ValidAuthenticationTypes=Basic
-        run: |
-          set -euo pipefail
-          dotnet restore DeltaZulu.LocalStream.slnx --force-evaluate -p:RestoreLockedMode=false
-          while IFS= read -r path; do
-            printf 'LOCKFILE %s %s\n' "$path" "$(base64 -w0 "$path")"
-          done < <(git diff --name-only -- ':(glob)**/packages*.lock.json')
-          dotnet restore DeltaZulu.LocalStream.slnx --locked-mode
-          dotnet build DeltaZulu.LocalStream.slnx -c Release --no-restore
-          dotnet test DeltaZulu.LocalStream.slnx -c Release --no-build --no-restore
+        run: test -z "$(git status --porcelain --untracked-files=all -- ':(glob)**/packages*.lock.json')"
+      - name: Vulnerability audit
+        run: dotnet package list --project DeltaZulu.LocalStream.slnx --vulnerable --include-transitive --no-restore
+      - name: Release build
+        run: dotnet build DeltaZulu.LocalStream.slnx -c Release --no-restore
+      - name: Full regression
+        run: dotnet test DeltaZulu.LocalStream.slnx -c Release --no-build --no-restore
+      - name: Pack
+        run: dotnet pack DeltaZulu.LocalStream.slnx -c Release --no-build --no-restore -o candidate
