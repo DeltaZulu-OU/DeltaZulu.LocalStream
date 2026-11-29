@@ -1,0 +1,31 @@
+name: Test dependency lock capture
+on:
+  push:
+    branches: [build/update-test-dependencies]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Regenerate locks for qualified version changes
+        shell: bash
+        env:
+          NuGetPackageSourceCredentials_deltazulu-github: Username=${{ github.actor }};Password=${{ secrets.GITHUB_TOKEN }};ValidAuthenticationTypes=Basic
+        run: |
+          set -euo pipefail
+          dotnet restore DeltaZulu.LocalStream.slnx --force-evaluate -p:RestoreLockedMode=false
+          while IFS= read -r path; do
+            printf 'LOCKFILE %s %s\n' "$path" "$(base64 -w0 "$path")"
+          done < <(git diff --name-only -- ':(glob)**/packages*.lock.json')
+          dotnet restore DeltaZulu.LocalStream.slnx --locked-mode
+          dotnet build DeltaZulu.LocalStream.slnx -c Release --no-restore
+          dotnet test DeltaZulu.LocalStream.slnx -c Release --no-build --no-restore
