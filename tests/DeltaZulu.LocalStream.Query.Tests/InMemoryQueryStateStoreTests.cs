@@ -15,7 +15,9 @@ public sealed class InMemoryQueryStateStoreTests
     public async Task CommitWithoutWatermarkUpdate_PreservesPreviousProgress()
     {
         var store = new InMemoryQueryStateStore();
-        var watermark = new WatermarkState(DateTimeOffset.UnixEpoch, []);
+        var tracker = new WatermarkTracker(new WatermarkPolicy(TimeSpan.Zero, TimeSpan.FromMinutes(10)));
+        tracker.Observe(0, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
+        var watermark = tracker.CaptureState();
         await using (var first = await store.BeginTransactionAsync(Domain, Range))
         {
             first.SetWatermark(watermark);
@@ -25,8 +27,11 @@ public sealed class InMemoryQueryStateStoreTests
         {
             var checkpoint = await next.CommitAsync(20);
             Assert.AreEqual(watermark.WatermarkUtc, checkpoint.Watermark?.WatermarkUtc);
+            Assert.AreSequenceEqual(watermark.Partitions.ToArray(), checkpoint.Watermark!.Partitions.ToArray());
         }
-        Assert.AreEqual(watermark.WatermarkUtc, (await store.GetCheckpointAsync(Domain))?.Watermark?.WatermarkUtc);
+        var restored = (await store.GetCheckpointAsync(Domain))?.Watermark;
+        Assert.AreEqual(watermark.WatermarkUtc, restored?.WatermarkUtc);
+        Assert.AreSequenceEqual(watermark.Partitions.ToArray(), restored!.Partitions.ToArray());
     }
 
     [TestMethod]

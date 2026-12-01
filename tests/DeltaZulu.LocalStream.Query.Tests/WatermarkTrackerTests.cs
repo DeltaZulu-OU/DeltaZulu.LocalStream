@@ -69,6 +69,21 @@ public sealed class WatermarkTrackerTests
             () => new WatermarkPolicy(TimeSpan.Zero, TimeSpan.Zero));
     }
 
+    [TestMethod]
+    public void OffsetEquivalentInstants_PersistAsUtcAndRestoreIdentically()
+    {
+        var tracker = CreateTracker();
+        tracker.Observe(0, Epoch.ToOffset(TimeSpan.FromHours(2)), Epoch.ToOffset(TimeSpan.FromHours(-5)));
+        var snapshot = tracker.CaptureState();
+        Assert.AreEqual(TimeSpan.Zero, snapshot.WatermarkUtc!.Value.Offset);
+        Assert.AreEqual(TimeSpan.Zero, snapshot.Partitions[0].MaxEventTimeUtc.Offset);
+        Assert.AreEqual(TimeSpan.Zero, snapshot.Partitions[0].LastObservedUtc.Offset);
+        Assert.AreEqual(Epoch, snapshot.Partitions[0].MaxEventTimeUtc);
+        var restored = new WatermarkTracker(new WatermarkPolicy(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10)), snapshot);
+        Assert.AreEqual(snapshot.WatermarkUtc, restored.WatermarkUtc);
+        Assert.AreSequenceEqual(snapshot.Partitions.ToArray(), restored.CaptureState().Partitions.ToArray());
+    }
+
     private static WatermarkTracker CreateTracker() => new(
         new WatermarkPolicy(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10)));
 }

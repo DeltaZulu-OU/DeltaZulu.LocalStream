@@ -17,7 +17,9 @@ public sealed class LiteDbStateStoreTests
     public async Task CommitWithoutWatermarkUpdate_PreservesProgressAfterReopen()
     {
         var path = DatabasePath();
-        var watermark = new WatermarkState(DateTimeOffset.UnixEpoch, []);
+        var tracker = new WatermarkTracker(new WatermarkPolicy(TimeSpan.Zero, TimeSpan.FromMinutes(10)));
+        tracker.Observe(0, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
+        var watermark = tracker.CaptureState();
         using (var store = new LiteDbStateStore(path))
         {
             await using (var first = await store.BeginTransactionAsync(Domain, Range))
@@ -29,10 +31,13 @@ public sealed class LiteDbStateStoreTests
             {
                 var checkpoint = await next.CommitAsync(5);
                 Assert.AreEqual(watermark.WatermarkUtc, checkpoint.Watermark?.WatermarkUtc);
+            Assert.AreSequenceEqual(watermark.Partitions.ToArray(), checkpoint.Watermark!.Partitions.ToArray());
             }
         }
         using var reopened = new LiteDbStateStore(path);
-        Assert.AreEqual(watermark.WatermarkUtc, (await reopened.GetCheckpointAsync(Domain))?.Watermark?.WatermarkUtc);
+        var restored = (await reopened.GetCheckpointAsync(Domain))?.Watermark;
+        Assert.AreEqual(watermark.WatermarkUtc, restored?.WatermarkUtc);
+        Assert.AreSequenceEqual(watermark.Partitions.ToArray(), restored!.Partitions.ToArray());
     }
 
     [TestMethod]
