@@ -2,7 +2,9 @@ namespace DeltaZulu.LocalStream.Storage;
 
 /// <summary>
 /// File creation helpers applying the safety baseline: owner-only Unix file
-/// modes and atomic replace via temp-file-plus-rename.
+/// modes, file-data flushes, and atomic replace via temp-file-plus-rename.
+/// Directory-entry and ancestor-directory persistence across power loss is a
+/// separate platform/filesystem qualification requirement.
 /// </summary>
 internal static class SafeFiles
 {
@@ -10,8 +12,9 @@ internal static class SafeFiles
 
     public static void CreateEmpty(string path)
     {
-        using (new FileStream(path, CreateOptions()))
+        using (var stream = new FileStream(path, CreateOptions()))
         {
+            stream.Flush(flushToDisk: true);
         }
     }
 
@@ -22,6 +25,8 @@ internal static class SafeFiles
         using (var writer = new StreamWriter(stream))
         {
             writer.Write(contents);
+            writer.Flush();
+            stream.Flush(flushToDisk: true);
         }
 
         File.Move(temp, path, overwrite: true);

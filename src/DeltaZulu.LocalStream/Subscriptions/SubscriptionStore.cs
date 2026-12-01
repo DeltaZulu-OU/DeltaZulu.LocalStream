@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using DeltaZulu.LocalStream.Storage;
 
 namespace DeltaZulu.LocalStream.Subscriptions;
@@ -14,7 +15,9 @@ internal sealed class SubscriptionStore(string rootDirectory)
 {
     public const long NoCheckpoint = -1;
 
-    private sealed record CheckpointDocument(long CommittedOffset, DateTimeOffset UpdatedUtc);
+    private sealed record CheckpointDocument(
+        [property: JsonRequired] long CommittedOffset,
+        [property: JsonRequired] DateTimeOffset UpdatedUtc);
 
     private readonly ConcurrentDictionary<(string Subscription, string Topic, int Partition), long> _cache = new();
 
@@ -28,8 +31,22 @@ internal sealed class SubscriptionStore(string rootDirectory)
                 return NoCheckpoint;
             }
 
-            var document = JsonSerializer.Deserialize<CheckpointDocument>(File.ReadAllText(path));
-            return document?.CommittedOffset ?? NoCheckpoint;
+            try
+            {
+                var document = JsonSerializer.Deserialize<CheckpointDocument>(File.ReadAllText(path));
+                if (document is null || document.CommittedOffset < NoCheckpoint ||
+                    document.CommittedOffset == long.MaxValue || document.UpdatedUtc == default)
+                {
+                    throw new JsonException("Invalid checkpoint document.");
+                }
+
+                return document.CommittedOffset;
+            }
+            catch (JsonException exception)
+            {
+                // A failed factory is not cached; an explicitly repaired checkpoint can be read again.
+                throw new CorruptCheckpointException(key.Subscription, key.Topic, key.Partition, path, exception);
+            }
         });
     }
 
