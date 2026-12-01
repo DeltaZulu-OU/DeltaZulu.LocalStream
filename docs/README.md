@@ -17,3 +17,6 @@ Estate-wide architectural policy, Constraints, the current target and planning a
 The core owns payload-opaque node-local logs, partitions, offsets, independent subscriptions and retention. Query and Query.LiteDB are separate packages for already-bound operators and optional durable state/results. No Kusto binding belongs in the core; DEC-0033 is the current estate target. Historical version observations must be rechecked before publishing.
 
 Only tested behavior is verified; a target architecture or historical report is not proof of current runtime conformance.
+
+
+[DEC-0039](https://github.com/DeltaZulu-OU/docs/blob/master/decisions/DEC-0039-pre-release-compatibility-policy.md) excludes prior-development segment, checkpoint, query-state and API migration or compatibility requirements. Current-format recovery, replay, retention and consumer interoperability remain mandatory; no legacy format support is implied.

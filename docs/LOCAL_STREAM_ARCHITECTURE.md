@@ -55,7 +55,7 @@ DeltaZulu.EmbeddedKafka
 DeltaZulu.StreamBroker
 ```
 
-`DurablePubSub` may be used later as a compatibility facade over LocalStream, but it should not be the primary architectural name.
+Do not introduce a `DurablePubSub` compatibility facade solely for an earlier DeltaZulu development interface (DEC-0039). Any future facade must meet an independently justified current requirement.
 
 ## Background
 
