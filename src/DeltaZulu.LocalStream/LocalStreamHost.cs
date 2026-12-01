@@ -32,6 +32,14 @@ public sealed class LocalStreamHost : IAsyncDisposable
             throw new InvalidOperationException("The host is already started.");
         }
 
+        foreach (var topic in _options.Topics)
+        {
+            if (topic.MaxSegmentBytes <= 0 || topic.MaxTotalBytes is <= 0)
+            {
+                throw new InvalidOperationException($"Topic '{topic.Name}' requires positive configured byte limits.");
+            }
+        }
+
         Directory.CreateDirectory(_options.StoragePath);
         WriteTopicMetadata();
 

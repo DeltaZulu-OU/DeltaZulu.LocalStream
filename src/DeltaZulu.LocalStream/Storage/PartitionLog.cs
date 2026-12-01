@@ -123,11 +123,24 @@ internal sealed class PartitionLog
     /// segment. Returns the offset of the first record; the rest follow
     /// contiguously.
     /// </summary>
-    public long AppendMany(IReadOnlyList<PendingRecord> records)
+    public long AppendMany(IReadOnlyList<PendingRecord> records) =>
+        AppendManyCore(records, remainingBytes: null).FirstOffset;
+
+    // Serialize the actual framed record at its assigned offset once.
+    // Rejection consumes no offset and creates no segment.
+    internal long? AppendWithinBudget(PendingRecord record, long remainingBytes)
+    {
+        var result = AppendManyCore([record], remainingBytes);
+        return result.AcceptedCount == 0 ? null : result.FirstOffset;
+    }
+
+    private (long FirstOffset, int AcceptedCount) AppendManyCore(
+        IReadOnlyList<PendingRecord> records, long? remainingBytes)
     {
         lock (_sync)
         {
             var firstOffset = _nextOffset;
+            var acceptedCount = 0;
             FileStream? stream = null;
             Segment? current = null;
             try
@@ -135,6 +148,10 @@ internal sealed class PartitionLog
                 foreach (var record in records)
                 {
                     var line = FrameLine(SerializeEnvelope(_nextOffset, record));
+                    if (remainingBytes is { } budget && line.LongLength > budget)
+                    {
+                        break;
+                    }
 
                     var segment = ActiveSegmentForWrite();
                     if (!ReferenceEquals(segment, current))
@@ -150,6 +167,8 @@ internal sealed class PartitionLog
                     segment.RecordCount++;
                     segment.NewestRecordUtc = record.PublishedUtc;
                     _nextOffset++;
+                    acceptedCount++;
+                    remainingBytes -= line.LongLength;
                 }
 
                 stream?.Flush(flushToDisk: true);
@@ -159,7 +178,7 @@ internal sealed class PartitionLog
                 stream?.Dispose();
             }
 
-            return firstOffset;
+            return (firstOffset, acceptedCount);
         }
     }
 

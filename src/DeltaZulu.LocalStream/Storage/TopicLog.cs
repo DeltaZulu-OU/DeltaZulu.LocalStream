@@ -6,6 +6,8 @@ namespace DeltaZulu.LocalStream.Storage;
 internal sealed class TopicLog
 {
     private readonly PartitionLog[] _partitions;
+    private readonly object _writeGate = new();
+    private bool _cappedWriteFailed;
     private int _roundRobin = -1;
     private long _cachedTotalSizeBytes;
     private bool _totalSizeBytesDirty = true;
@@ -36,101 +38,143 @@ internal sealed class TopicLog
     {
         get
         {
-            if (_totalSizeBytesDirty)
+            lock (_writeGate)
             {
-                _cachedTotalSizeBytes = _partitions.Sum(p => p.SizeBytes);
-                _totalSizeBytesDirty = false;
-            }
+                if (_totalSizeBytesDirty)
+                {
+                    _cachedTotalSizeBytes = _partitions.Sum(p => p.SizeBytes);
+                    _totalSizeBytesDirty = false;
+                }
 
-            return _cachedTotalSizeBytes;
+                return _cachedTotalSizeBytes;
+            }
         }
     }
 
     public PartitionLog Partition(int index) => _partitions[index];
 
-    public long Append(
+    public long? Append(
         string eventId,
         DateTimeOffset publishedUtc,
         AppendOptions? options,
         byte[] payloadJson,
         out int partition)
     {
-        partition = SelectPartition(options);
+        lock (_writeGate)
+        {
+            EnsureCappedWriteHealthy();
+            partition = SelectPartition(options);
+            var pending = new PartitionLog.PendingRecord(eventId, publishedUtc, options?.Key,
+                options?.EventTimeUtc?.ToUniversalTime(), options?.Headers, payloadJson);
+            return AppendOne(partition, pending);
+        }
+    }
+
+    private long? AppendOne(int partition, PartitionLog.PendingRecord record)
+    {
         try
         {
-            return _partitions[partition].Append(
-                eventId,
-                publishedUtc,
-                options?.Key,
-                options?.EventTimeUtc?.ToUniversalTime(),
-                options?.Headers,
-                payloadJson);
+            return Options.MaxTotalBytes is { } cap
+                ? _partitions[partition].AppendWithinBudget(record, cap - TotalSizeBytes)
+                : _partitions[partition].AppendMany([record]);
+        }
+        catch
+        {
+            // A partial storage failure can leave physical bytes that the
+            // in-memory accounting cannot establish. Do not admit more capped
+            // writes until recovery rebuilds segment state.
+            if (Options.MaxTotalBytes is not null)
+            {
+                _cappedWriteFailed = true;
+            }
+            throw;
         }
         finally
         {
-            // Appends change the on-disk size used by the topic hard-cap check.
-            // Invalidate even if storage throws because an append may have written
-            // part of its data before the failure is surfaced.
             _totalSizeBytesDirty = true;
+        }
+    }
+
+    private void EnsureCappedWriteHealthy()
+    {
+        if (_cappedWriteFailed)
+        {
+            throw new IOException("Capped topic requires storage recovery after an unsuccessful append.");
         }
     }
 
     /// <summary>
-    /// Routes and appends a batch. Records are grouped per partition in input
-    /// order and each partition group is written with one durable flush per
-    /// touched segment. Returns (partition, offset) aligned with the input.
+    /// Routes a batch. For capped topics, admission and exact framed writes
+    /// are serialized under the topic gate. Uncapped topics retain grouped
+    /// partition writes. A null offset means that record did not fit.
     /// </summary>
-    public IReadOnlyList<(int Partition, long Offset)> AppendBatch(
+    public IReadOnlyList<(int Partition, long? Offset)> AppendBatch(
         IReadOnlyList<PartitionLog.PendingRecord> records,
         AppendOptions? options)
     {
-        var routed = new int[records.Count];
-        var groups = new Dictionary<int, List<int>>();
-        for (var i = 0; i < records.Count; i++)
+        lock (_writeGate)
         {
-            var partition = SelectPartition(options);
-            routed[i] = partition;
-            if (!groups.TryGetValue(partition, out var indexes))
+            EnsureCappedWriteHealthy();
+            var positions = new (int Partition, long? Offset)[records.Count];
+            if (Options.MaxTotalBytes is not null)
             {
-                indexes = [];
-                groups[partition] = indexes;
+                for (var i = 0; i < records.Count; i++)
+                {
+                    var partition = SelectPartition(options);
+                    positions[i] = (partition, AppendOne(partition, records[i]));
+                }
+                return positions;
             }
 
-            indexes.Add(i);
-        }
-
-        var positions = new (int Partition, long Offset)[records.Count];
-        try
-        {
-            foreach (var (partition, indexes) in groups)
+            var groups = new Dictionary<int, List<int>>();
+            for (var i = 0; i < records.Count; i++)
             {
-                var group = indexes.Select(i => records[i]).ToList();
-                var firstOffset = _partitions[partition].AppendMany(group);
-                for (var i = 0; i < indexes.Count; i++)
+                var partition = SelectPartition(options);
+                if (!groups.TryGetValue(partition, out var indexes))
                 {
-                    positions[indexes[i]] = (partition, firstOffset + i);
+                    indexes = [];
+                    groups[partition] = indexes;
+                }
+                indexes.Add(i);
+            }
+
+            try
+            {
+                foreach (var (partition, indexes) in groups)
+                {
+                    var group = indexes.Select(i => records[i]).ToList();
+                    var firstOffset = _partitions[partition].AppendMany(group);
+                    for (var i = 0; i < indexes.Count; i++)
+                    {
+                        positions[indexes[i]] = (partition, firstOffset + i);
+                    }
                 }
             }
-        }
-        finally
-        {
-            // A batch can touch one or more partitions, including partially
-            // completed batches that fail with an I/O exception.
-            _totalSizeBytesDirty = true;
-        }
+            finally
+            {
+                _totalSizeBytesDirty = true;
+            }
 
-        return positions;
+            return positions;
+        }
     }
 
     public void ApplyRetention(DateTimeOffset nowUtc)
     {
-        foreach (var partition in _partitions)
+        lock (_writeGate)
         {
-            partition.ApplyRetention(Options.Retention, nowUtc);
+            try
+            {
+                foreach (var partition in _partitions)
+                {
+                    partition.ApplyRetention(Options.Retention, nowUtc);
+                }
+            }
+            finally
+            {
+                _totalSizeBytesDirty = true;
+            }
         }
-
-        // Retention deletes segments, so invalidate the cached size.
-        _totalSizeBytesDirty = true;
     }
 
     private int SelectPartition(AppendOptions? options)

@@ -32,24 +32,18 @@ internal sealed class LocalStreamProducer<T>(LocalStreamHost host) : ILocalStrea
             return ValueTask.FromResult(failure);
         }
 
-        if (log.Options.MaxTotalBytes is { } maxTotalBytes && log.TotalSizeBytes >= maxTotalBytes)
-        {
-            return ValueTask.FromResult(new AppendResult
-            {
-                Status = AppendStatus.RejectedStreamFull,
-                Reason = $"Topic '{topic}' holds {log.TotalSizeBytes} bytes, at or above its {maxTotalBytes}-byte cap. " +
-                    "Retention must free sealed segments before appends resume.",
-            });
-        }
-
         var eventId = options?.EventId ?? Guid.NewGuid().ToString("N");
         try
         {
             var offset = log.Append(eventId, DateTimeOffset.UtcNow, options, payloadBytes, out var partition);
+            if (offset is null)
+            {
+                return ValueTask.FromResult(Full(topic, log.Options.MaxTotalBytes));
+            }
             return ValueTask.FromResult(new AppendResult
             {
                 Status = AppendStatus.Appended,
-                Position = new StreamPosition(topic, partition, offset),
+                Position = new StreamPosition(topic, partition, offset.Value),
                 EventId = eventId,
             });
         }
@@ -90,15 +84,6 @@ internal sealed class LocalStreamProducer<T>(LocalStreamHost host) : ILocalStrea
             });
         }
 
-        if (log.Options.MaxTotalBytes is { } maxTotalBytes && log.TotalSizeBytes >= maxTotalBytes)
-        {
-            return Fill(results, new AppendResult
-            {
-                Status = AppendStatus.RejectedStreamFull,
-                Reason = $"Topic '{topic}' holds {log.TotalSizeBytes} bytes, at or above its {maxTotalBytes}-byte cap.",
-            });
-        }
-
         var publishedUtc = DateTimeOffset.UtcNow;
         var pendingIndexes = new List<int>(records.Count);
         var pending = new List<Storage.PartitionLog.PendingRecord>(records.Count);
@@ -125,12 +110,14 @@ internal sealed class LocalStreamProducer<T>(LocalStreamHost host) : ILocalStrea
             var positions = log.AppendBatch(pending, options);
             for (var i = 0; i < pendingIndexes.Count; i++)
             {
-                results[pendingIndexes[i]] = new AppendResult
-                {
-                    Status = AppendStatus.Appended,
-                    Position = new StreamPosition(topic, positions[i].Partition, positions[i].Offset),
-                    EventId = pending[i].EventId,
-                };
+                results[pendingIndexes[i]] = positions[i].Offset is { } offset
+                    ? new AppendResult
+                    {
+                        Status = AppendStatus.Appended,
+                        Position = new StreamPosition(topic, positions[i].Partition, offset),
+                        EventId = pending[i].EventId,
+                    }
+                    : Full(topic, log.Options.MaxTotalBytes);
             }
         }
         catch (IOException exception)
@@ -188,6 +175,12 @@ internal sealed class LocalStreamProducer<T>(LocalStreamHost host) : ILocalStrea
         failure = null!;
         return true;
     }
+
+    private static AppendResult Full(string topic, long? cap) => new()
+    {
+        Status = AppendStatus.RejectedStreamFull,
+        Reason = $"The next framed record would exceed topic '{topic}' cap of {cap} bytes.",
+    };
 
     private static ValueTask<IReadOnlyList<AppendResult>> Fill(AppendResult[] results, AppendResult value)
     {
