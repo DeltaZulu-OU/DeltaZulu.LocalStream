@@ -245,7 +245,7 @@ public sealed class InMemoryQueryStateStore : IQueryStateStore
                         Domain,
                         SourceRange,
                         candidateCursorOffset,
-                        _watermark,
+                        _watermark ?? state.Checkpoint?.Watermark,
                         generation);
                     state.CommittedRanges.Add(SourceRange);
                 }

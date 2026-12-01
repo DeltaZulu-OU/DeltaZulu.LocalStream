@@ -353,7 +353,7 @@ public sealed class LiteDbStateStore : IQueryStateStore, IDisposable
                 ["start"] = SourceRange.StartOffset, ["end"] = SourceRange.EndOffset, ["cursor"] = SourceRange.EndOffset,
                 ["generation"] = (previous?["generation"].AsInt64 ?? 0) + 1,
                 ["watermark"] = _watermark is null
-                    ? BsonValue.Null
+                    ? (previous is not null && previous.TryGetValue("watermark", out var existingWatermark) ? existingWatermark : BsonValue.Null)
                     : System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(_watermark),
             });
         }
