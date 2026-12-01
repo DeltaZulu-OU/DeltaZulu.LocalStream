@@ -14,6 +14,28 @@ public sealed class LiteDbStateStoreTests
     public TestContext TestContext { get; set; } = null!;
 
     [TestMethod]
+    public async Task CommitWithoutWatermarkUpdate_PreservesProgressAfterReopen()
+    {
+        var path = DatabasePath();
+        var watermark = new WatermarkState(DateTimeOffset.UnixEpoch, []);
+        using (var store = new LiteDbStateStore(path))
+        {
+            await using (var first = await store.BeginTransactionAsync(Domain, Range))
+            {
+                first.SetWatermark(watermark);
+                await first.CommitAsync(4);
+            }
+            await using (var next = await store.BeginTransactionAsync(Domain, new SourceRange("events", 0, 5, 5)))
+            {
+                var checkpoint = await next.CommitAsync(5);
+                Assert.AreEqual(watermark.WatermarkUtc, checkpoint.Watermark?.WatermarkUtc);
+            }
+        }
+        using var reopened = new LiteDbStateStore(path);
+        Assert.AreEqual(watermark.WatermarkUtc, (await reopened.GetCheckpointAsync(Domain))?.Watermark?.WatermarkUtc);
+    }
+
+    [TestMethod]
     public async Task Commit_SurvivesDatabaseReopen()
     {
         var path = DatabasePath();

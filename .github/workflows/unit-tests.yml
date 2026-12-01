@@ -15,7 +15,7 @@ on:
       - '.gitmodules'         # Submodule pointer changes affect the build
       - 'external/**'
   push:
-    branches: [ main, master ]
+    branches: [ main, master, fix/checkpoint-watermark-preservation ]
     paths:
       - '.github/*.yml'
       - '.github/workflows/*.yml'

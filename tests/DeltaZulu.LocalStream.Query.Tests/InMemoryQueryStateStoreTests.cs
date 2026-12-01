@@ -12,6 +12,24 @@ public sealed class InMemoryQueryStateStoreTests
     private static readonly StateKey Key = new("aggregate-1", 0, "192.0.2.1");
 
     [TestMethod]
+    public async Task CommitWithoutWatermarkUpdate_PreservesPreviousProgress()
+    {
+        var store = new InMemoryQueryStateStore();
+        var watermark = new WatermarkState(DateTimeOffset.UnixEpoch, []);
+        await using (var first = await store.BeginTransactionAsync(Domain, Range))
+        {
+            first.SetWatermark(watermark);
+            await first.CommitAsync(19);
+        }
+        await using (var next = await store.BeginTransactionAsync(Domain, new SourceRange("authentication", 0, 20, 20)))
+        {
+            var checkpoint = await next.CommitAsync(20);
+            Assert.AreEqual(watermark.WatermarkUtc, checkpoint.Watermark?.WatermarkUtc);
+        }
+        Assert.AreEqual(watermark.WatermarkUtc, (await store.GetCheckpointAsync(Domain))?.Watermark?.WatermarkUtc);
+    }
+
+    [TestMethod]
     public async Task Commit_AtomicallyPublishesStateCheckpointWatermarkAndOutputIntent()
     {
         var store = new InMemoryQueryStateStore();
